@@ -59,28 +59,20 @@ export default function OriginalStyleApp() {
 
   // Initialize theme
   useEffect(() => {
-    const savedTheme = localStorage.getItem('cyberrfp_theme');
-    if (savedTheme === 'dark' || (!savedTheme && window.matchMedia('(prefers-color-scheme: dark)').matches)) {
-      setIsDarkMode(true);
-      document.documentElement.classList.add('dark');
-    } else {
-      setIsDarkMode(false);
-      document.documentElement.classList.remove('dark');
-    }
+    const isDark = document.documentElement.classList.contains('dark');
+    setIsDarkMode(isDark);
   }, []);
 
   const toggleTheme = () => {
-    setIsDarkMode((prev) => {
-      const next = !prev;
-      if (next) {
-        document.documentElement.classList.add('dark');
-        localStorage.setItem('cyberrfp_theme', 'dark');
-      } else {
-        document.documentElement.classList.remove('dark');
-        localStorage.setItem('cyberrfp_theme', 'light');
-      }
-      return next;
-    });
+    const willBeDark = !isDarkMode;
+    setIsDarkMode(willBeDark);
+    if (willBeDark) {
+      document.documentElement.classList.add('dark');
+      localStorage.setItem('cyberrfp_theme', 'dark');
+    } else {
+      document.documentElement.classList.remove('dark');
+      localStorage.setItem('cyberrfp_theme', 'light');
+    }
   };
 
   const showToast = (msg: string) => {

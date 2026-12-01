@@ -13,7 +13,7 @@ export async function GET(request: NextRequest) {
   const sourceSlug = searchParams.get('source')?.trim();
   const priority = searchParams.get('priority')?.trim();
   const page = Math.max(1, parseInt(searchParams.get('page') || '1', 10));
-  const limit = Math.min(100, Math.max(1, parseInt(searchParams.get('limit') || '20', 10)));
+  const limit = Math.min(200, Math.max(1, parseInt(searchParams.get('limit') || '100', 10)));
   const offset = (page - 1) * limit;
 
   const db = getDb();
@@ -84,7 +84,7 @@ export async function GET(request: NextRequest) {
     .from(tendersTable)
     .leftJoin(sourcesTable, eq(tendersTable.sourceId, sourcesTable.id))
     .where(whereClause)
-    .orderBy(desc(tendersTable.createdAt))
+    .orderBy(desc(tendersTable.publicationDate), desc(tendersTable.createdAt))
     .limit(limit)
     .offset(offset);
 

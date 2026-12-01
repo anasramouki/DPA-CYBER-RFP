@@ -24,7 +24,54 @@ import {
   AlertCircle,
   Bookmark,
   FileSpreadsheet,
+  MapPin,
+  Phone,
+  Mail,
+  ShieldAlert,
+  ShieldCheck,
 } from 'lucide-react';
+
+interface TenderRawMetadata {
+  estimationTTC?: string | null;
+  estimationNumeric?: number | null;
+  cautionProvisoire?: string | null;
+  typeProcedure?: string | null;
+  modePassation?: string | null;
+  lieuExecution?: string | null;
+  lieuOuverturePlis?: string | null;
+  modalitesReponse?: string | null;
+  domaines?: string | null;
+  contactNom?: string | null;
+  contactEmail?: string | null;
+  contactTel?: string | null;
+  contactFax?: string | null;
+  qualifications?: string | null;
+  agrements?: string | null;
+  pieces?: string[];
+  publicationDateRaw?: string | null;
+  deadlineRaw?: string | null;
+}
+
+interface SolutionEvaluation {
+  solution: 'NOC' | 'SOC' | 'EDR' | 'DLP' | 'PAM';
+  label: string;
+  vendor: string;
+  status: string;
+  eliminated: boolean;
+  reason: string | null;
+  excerpt: string | null;
+  articleRef: string | null;
+  advisoryNotes: string[];
+}
+
+interface CompatibilityAuditResult {
+  score: number;
+  decision: 'GO' | 'GO_SOUS_RESERVE' | 'GO_PARTIEL_LOT_ELIGIBLE' | 'NO_GO_BLOQUANT';
+  alerte_eliminatoire: boolean;
+  motif: string | null;
+  hasIndependentLots: boolean;
+  detectedSolutions: SolutionEvaluation[];
+}
 
 interface TenderItem {
   id: string;
@@ -41,6 +88,7 @@ interface TenderItem {
   isHighPriority: boolean;
   matchedKeywords: string[];
   relevanceScore: number;
+  rawMetadata?: TenderRawMetadata | null;
   sourceSlug: string;
   sourceName: string;
   createdAt: string;
@@ -52,8 +100,13 @@ export default function OriginalStyleApp() {
   const [refreshing, setRefreshing] = useState(false);
   const [search, setSearch] = useState('');
   const [activeTab, setActiveTab] = useState<'all' | 'cyber' | 'priority' | 'pipeline' | 'urgent'>('all');
+  const [sortBy, setSortBy] = useState<'deadline' | 'newest' | 'budget'>('deadline');
+  const [hideExpired, setHideExpired] = useState(true);
   const [isDarkMode, setIsDarkMode] = useState(false);
   const [selectedTender, setSelectedTender] = useState<TenderItem | null>(null);
+  const [cpsText, setCpsText] = useState('');
+  const [auditResult, setAuditResult] = useState<CompatibilityAuditResult | null>(null);
+  const [auditing, setAuditing] = useState(false);
   const [savedIds, setSavedIds] = useState<Set<string>>(new Set());
   const [toast, setToast] = useState<string | null>(null);
 
@@ -120,22 +173,96 @@ export default function OriginalStyleApp() {
     showToast(`✓ ${label} copié !`);
   };
 
+  const formatCompactBudget = (num?: number | null): string | null => {
+    if (!num || num <= 0) return null;
+    if (num >= 1_000_000) {
+      return `${(num / 1_000_000).toFixed(2).replace(/\.00$/, '')}M DH`;
+    }
+    if (num >= 1_000) {
+      return `${Math.round(num / 1_000)}K DH`;
+    }
+    return `${Math.round(num)} DH`;
+  };
+
+  const openTenderModal = async (tender: TenderItem) => {
+    setSelectedTender(tender);
+    setCpsText('');
+    setAuditResult(null);
+    setAuditing(true);
+    try {
+      const res = await fetch(`/api/tenders/${tender.id}/audit`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ cpsText: '' }),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        setAuditResult(data.audit || null);
+      }
+    } catch {
+      // ignore baseline audit error
+    } finally {
+      setAuditing(false);
+    }
+  };
+
+  const runCpsAudit = async () => {
+    if (!selectedTender) return;
+    setAuditing(true);
+    try {
+      const res = await fetch(`/api/tenders/${selectedTender.id}/audit`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ cpsText }),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        setAuditResult(data.audit || null);
+        showToast('✓ Audit de compatibilité DPA terminé');
+      }
+    } catch {
+      showToast("Erreur lors de l'audit CPS");
+    } finally {
+      setAuditing(false);
+    }
+  };
+
   const exportToCSV = () => {
     if (filteredTenders.length === 0) {
       showToast("Aucun appel d'offres à exporter");
       return;
     }
-    const headers = ['Référence PMMP', 'Acheteur Public', 'Objet du Marché', 'Date Limite', 'Délai', 'Lien Consultation PMMP'];
+    const headers = [
+      'Référence PMMP',
+      'Acheteur Public',
+      'Objet du Marché',
+      'Estimation TTC',
+      'Caution Provisoire',
+      'Mise en Ligne',
+      'Date Limite',
+      'Délai',
+      'Lieu',
+      'Contact',
+      'Lien Consultation PMMP',
+    ];
     const rows = filteredTenders.map((t) => {
+      const meta = t.rawMetadata || {};
       const days = getDaysDiff(t.deadline);
       const daysStr = days !== null ? (days < 0 ? 'Expiré' : `J-${days}`) : 'Non précisé';
-      const deadlineStr = t.deadline ? new Date(t.deadline).toLocaleDateString('fr-FR') : 'Non précisée';
+      const deadlineStr = meta.deadlineRaw || (t.deadline ? new Date(t.deadline).toLocaleDateString('fr-FR') : 'Non précisée');
+      const pubStr = meta.publicationDateRaw || (t.publicationDate ? new Date(t.publicationDate).toLocaleDateString('fr-FR') : '');
+      const contactStr = [meta.contactNom, meta.contactEmail, meta.contactTel].filter(Boolean).join(' / ');
       return [
         `"${(t.externalRef || '').replace(/"/g, '""')}"`,
         `"${cleanClientName(t.clientName).replace(/"/g, '""')}"`,
         `"${formatCleanTitle(t.title).replace(/"/g, '""')}"`,
-        `"${deadlineStr}"`,
+        `"${(meta.estimationTTC || 'Non précisée').replace(/"/g, '""')}"`,
+        `"${(meta.cautionProvisoire || 'Non précisée').replace(/"/g, '""')}"`,
+        `"${pubStr.replace(/"/g, '""')}"`,
+        `"${deadlineStr.replace(/"/g, '""')}"`,
         `"${daysStr}"`,
+        `"${(meta.lieuExecution || '').replace(/"/g, '""')}"`,
+        `"${contactStr.replace(/"/g, '""')}"`,
         `"${t.directUrl}"`,
       ];
     });
@@ -172,12 +299,14 @@ export default function OriginalStyleApp() {
       `🏛️ *Source :* Portail Marocain des Marchés Publics (PMMP)`,
       '',
       ...filteredTenders.slice(0, 20).map((t, idx) => {
+        const meta = t.rawMetadata || {};
         const days = getDaysDiff(t.deadline);
-        const deadlineStr = t.deadline ? new Date(t.deadline).toLocaleDateString('fr-FR') : 'Non précisée';
+        const deadlineStr = meta.deadlineRaw || (t.deadline ? new Date(t.deadline).toLocaleDateString('fr-FR') : 'Non précisée');
         const urgencyTag = days !== null ? (days <= 5 ? ` [🚨 J-${days}]` : ` [J-${days}]`) : '';
+        const estPart = meta.estimationTTC ? ` · 💰 *Est:* ${meta.estimationTTC}` : '';
         return (
           `${idx + 1}. *${cleanClientName(t.clientName)}*${urgencyTag}\n` +
-          `   📌 *Réf :* ${t.externalRef || 'N/A'} · ⏳ *Échéance :* ${deadlineStr}\n` +
+          `   📌 *Réf :* ${t.externalRef || 'N/A'} · ⏳ *Échéance :* ${deadlineStr}${estPart}\n` +
           `   📑 *Objet :* ${formatCleanTitle(t.title)}\n` +
           `   🔗 ${t.directUrl}\n`
         );
@@ -253,13 +382,14 @@ export default function OriginalStyleApp() {
     return Math.ceil((end.getTime() - now.getTime()) / (1000 * 60 * 60 * 24));
   };
 
-  // Filtered tenders based on active navigation tab & search
+  // Filtered & sorted tenders based on active navigation tab, search, hideExpired & sortBy
   const filteredTenders = useMemo(() => {
-    return tenders.filter((t) => {
+    const filtered = tenders.filter((t) => {
+      const d = getDaysDiff(t.deadline);
+      if (hideExpired && d !== null && d < 0) return false;
       if (activeTab === 'priority' && !t.isHighPriority) return false;
       if (activeTab === 'pipeline' && !savedIds.has(t.id)) return false;
       if (activeTab === 'urgent') {
-        const d = getDaysDiff(t.deadline);
         if (d === null || d < 0 || d > 7) return false;
       }
 
@@ -275,9 +405,13 @@ export default function OriginalStyleApp() {
           allWords.includes('soc') ||
           allWords.includes('siem') ||
           allWords.includes('edr') ||
+          allWords.includes('dlp') ||
+          allWords.includes('waf') ||
+          allWords.includes('pam') ||
           allWords.includes('audit') ||
           allWords.includes('pentest') ||
-          allWords.includes('firewall');
+          allWords.includes('firewall') ||
+          allWords.includes('pare-feu');
         if (!isCyber) return false;
       }
 
@@ -288,7 +422,24 @@ export default function OriginalStyleApp() {
 
       return true;
     });
-  }, [tenders, activeTab, savedIds, search]);
+
+    return [...filtered].sort((a, b) => {
+      if (sortBy === 'budget') {
+        const ba = a.rawMetadata?.estimationNumeric || 0;
+        const bb = b.rawMetadata?.estimationNumeric || 0;
+        return bb - ba;
+      }
+      if (sortBy === 'newest') {
+        const pa = a.publicationDate ? new Date(a.publicationDate).getTime() : 0;
+        const pb = b.publicationDate ? new Date(b.publicationDate).getTime() : 0;
+        return pb - pa;
+      }
+      // Default: nearest upcoming deadline first
+      const da = a.deadline ? new Date(a.deadline).getTime() : Number.MAX_SAFE_INTEGER;
+      const db = b.deadline ? new Date(b.deadline).getTime() : Number.MAX_SAFE_INTEGER;
+      return da - db;
+    });
+  }, [tenders, activeTab, savedIds, search, hideExpired, sortBy]);
 
   const cyberCount = useMemo(() => {
     return tenders.filter((t) => {
@@ -583,8 +734,8 @@ export default function OriginalStyleApp() {
           </div>
         </div>
 
-        {/* RESULTS HEADER & COUNTER */}
-        <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400 font-medium px-1">
+        {/* RESULTS HEADER & COMPACT CONTROLS */}
+        <div className="flex flex-wrap items-center justify-between gap-3 text-xs text-slate-500 dark:text-slate-400 font-medium px-1">
           <div className="flex items-center gap-2">
             <span>
               Affichage de <span className="font-bold text-slate-900 dark:text-white">{filteredTenders.length}</span> appel{filteredTenders.length > 1 ? 's' : ''} d'offres
@@ -594,15 +745,37 @@ export default function OriginalStyleApp() {
                 Filtre : {activeTab === 'cyber' ? 'Cybersécurité' : activeTab === 'priority' ? 'Acheteurs Cibles' : activeTab === 'urgent' ? 'Urgents < 7J' : 'Pipeline'}
               </span>
             )}
+            {(activeTab !== 'all' || search) && (
+              <button
+                onClick={() => { setActiveTab('all'); setSearch(''); }}
+                className="text-emerald-600 dark:text-emerald-400 hover:underline text-[11px] font-semibold cursor-pointer"
+              >
+                Réinitialiser
+              </button>
+            )}
           </div>
-          {(filteredTenders.length !== tenders.length || search) && (
-            <button
-              onClick={() => { setActiveTab('all'); setSearch(''); }}
-              className="text-emerald-600 dark:text-emerald-400 hover:underline text-[11px] font-semibold cursor-pointer"
+
+          <div className="flex items-center gap-3">
+            <label className="inline-flex items-center gap-1.5 cursor-pointer select-none text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+              <input
+                type="checkbox"
+                checked={hideExpired}
+                onChange={(e) => setHideExpired(e.target.checked)}
+                className="rounded border-slate-300 dark:border-slate-700 text-emerald-600 focus:ring-emerald-500"
+              />
+              <span>Masquer expirés</span>
+            </label>
+
+            <select
+              value={sortBy}
+              onChange={(e) => setSortBy(e.target.value as any)}
+              className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-2.5 py-1 text-[11px] font-semibold text-slate-700 dark:text-slate-200 focus:outline-none focus:border-emerald-500 cursor-pointer"
             >
-              Réinitialiser les filtres
-            </button>
-          )}
+              <option value="deadline">Tri : Échéance proche</option>
+              <option value="newest">Tri : Plus récents</option>
+              <option value="budget">Tri : Plus gros budget</option>
+            </select>
+          </div>
         </div>
 
         {/* CARD GRID (ORIGINAL card-modern STYLE) */}
@@ -620,6 +793,8 @@ export default function OriginalStyleApp() {
             {filteredTenders.map((tender) => {
               const days = getDaysDiff(tender.deadline);
               const isSaved = savedIds.has(tender.id);
+              const meta = tender.rawMetadata || {};
+              const compactBudget = formatCompactBudget(meta.estimationNumeric);
 
               let badgeStyle = 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300';
               let badgeText = 'Date non précisée';
@@ -642,7 +817,7 @@ export default function OriginalStyleApp() {
               return (
                 <div
                   key={tender.id}
-                  onClick={() => setSelectedTender(tender)}
+                  onClick={() => openTenderModal(tender)}
                   className="card-modern p-5 flex flex-col justify-between cursor-pointer relative group"
                 >
                   <div>
@@ -657,11 +832,17 @@ export default function OriginalStyleApp() {
                       </span>
                     </div>
 
-                    {/* Reference & Source Badge */}
-                    <div className="flex items-center gap-2 mb-2.5 text-[11px] text-slate-500 font-mono">
+                    {/* Reference, Budget & Source Badge */}
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-1 mb-2.5 text-[11px] text-slate-500 font-mono">
                       <span>Réf: {tender.externalRef || 'En cours'}</span>
                       <span>•</span>
                       <span className="text-emerald-600 dark:text-emerald-400 font-semibold">PMMP</span>
+                      {compactBudget && (
+                        <>
+                          <span>•</span>
+                          <span className="text-slate-700 dark:text-slate-200 font-bold">{compactBudget}</span>
+                        </>
+                      )}
                       {tender.isHighPriority && (
                         <>
                           <span>•</span>
@@ -788,16 +969,16 @@ export default function OriginalStyleApp() {
               </p>
             </div>
 
-            {/* Grid details */}
-            <div className="grid grid-cols-2 gap-3 text-xs">
+            {/* Grid details (Official PMMP Sheet) */}
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 text-xs">
               <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-100 dark:border-slate-700">
-                <span className="text-slate-500 dark:text-slate-400">Référence PMMP :</span>
+                <span className="text-[10px] uppercase tracking-wider text-slate-400 font-bold">Référence PMMP</span>
                 <div className="font-mono font-bold text-slate-900 dark:text-white mt-0.5 flex items-center justify-between">
-                  <span>{selectedTender.externalRef || 'N/A'}</span>
+                  <span className="truncate">{selectedTender.externalRef || 'N/A'}</span>
                   {selectedTender.externalRef && (
                     <button
                       onClick={() => copyText(selectedTender.externalRef || '', 'Référence')}
-                      className="text-slate-400 hover:text-slate-600 dark:hover:text-white"
+                      className="text-slate-400 hover:text-slate-600 dark:hover:text-white ml-1"
                       title="Copier la référence"
                     >
                       <Copy className="w-3.5 h-3.5" />
@@ -807,11 +988,175 @@ export default function OriginalStyleApp() {
               </div>
 
               <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-100 dark:border-slate-700">
-                <span className="text-slate-500 dark:text-slate-400">Date Limite de Remise :</span>
+                <span className="text-[10px] uppercase tracking-wider text-slate-400 font-bold">Date Limite</span>
                 <div className="font-mono font-bold text-rose-600 dark:text-rose-400 mt-0.5">
-                  {selectedTender.deadline
-                    ? new Date(selectedTender.deadline).toLocaleDateString('fr-FR')
-                    : 'Non précisée'}
+                  {selectedTender.rawMetadata?.deadlineRaw ||
+                    (selectedTender.deadline
+                      ? new Date(selectedTender.deadline).toLocaleDateString('fr-FR')
+                      : 'Non précisée')}
+                </div>
+              </div>
+
+              <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-100 dark:border-slate-700">
+                <span className="text-[10px] uppercase tracking-wider text-slate-400 font-bold">Mise en Ligne</span>
+                <div className="font-mono font-semibold text-slate-700 dark:text-slate-200 mt-0.5">
+                  {selectedTender.rawMetadata?.publicationDateRaw ||
+                    (selectedTender.publicationDate
+                      ? new Date(selectedTender.publicationDate).toLocaleDateString('fr-FR')
+                      : 'Non précisée')}
+                </div>
+              </div>
+
+              <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-100 dark:border-slate-700">
+                <span className="text-[10px] uppercase tracking-wider text-slate-400 font-bold">Estimation TTC</span>
+                <div className="font-mono font-bold text-emerald-600 dark:text-emerald-400 mt-0.5">
+                  {selectedTender.rawMetadata?.estimationTTC || 'Non publiée'}
+                </div>
+              </div>
+
+              <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-100 dark:border-slate-700">
+                <span className="text-[10px] uppercase tracking-wider text-slate-400 font-bold">Caution Provisoire</span>
+                <div className="font-mono font-bold text-amber-600 dark:text-amber-400 mt-0.5">
+                  {selectedTender.rawMetadata?.cautionProvisoire || 'Non exigée / Selon CPS'}
+                </div>
+              </div>
+
+              <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-100 dark:border-slate-700">
+                <span className="text-[10px] uppercase tracking-wider text-slate-400 font-bold">Lieu d&apos;Exécution</span>
+                <div className="font-semibold text-slate-700 dark:text-slate-200 mt-0.5 flex items-center gap-1 truncate">
+                  <MapPin className="w-3 h-3 text-slate-400 shrink-0" />
+                  <span className="truncate">{selectedTender.rawMetadata?.lieuExecution || 'Maroc'}</span>
+                </div>
+              </div>
+            </div>
+
+            {/* Administrative Contact & Opening Details */}
+            {(selectedTender.rawMetadata?.contactNom || selectedTender.rawMetadata?.lieuOuverturePlis) && (
+              <div className="p-3.5 rounded-xl bg-slate-50/80 dark:bg-slate-800/40 border border-slate-200/70 dark:border-slate-700/70 text-xs space-y-1.5">
+                {selectedTender.rawMetadata?.contactNom && (
+                  <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+                    <span className="font-semibold text-slate-700 dark:text-slate-200">
+                      Contact : {selectedTender.rawMetadata.contactNom}
+                    </span>
+                    {selectedTender.rawMetadata?.contactEmail && (
+                      <a
+                        href={`mailto:${selectedTender.rawMetadata.contactEmail}`}
+                        className="inline-flex items-center gap-1 text-emerald-600 dark:text-emerald-400 hover:underline"
+                      >
+                        <Mail className="w-3 h-3" />
+                        <span>{selectedTender.rawMetadata.contactEmail}</span>
+                      </a>
+                    )}
+                    {selectedTender.rawMetadata?.contactTel && (
+                      <span className="inline-flex items-center gap-1 text-slate-500 dark:text-slate-400 font-mono">
+                        <Phone className="w-3 h-3" />
+                        <span>{selectedTender.rawMetadata.contactTel}</span>
+                      </span>
+                    )}
+                  </div>
+                )}
+                {selectedTender.rawMetadata?.lieuOuverturePlis && (
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                    <span className="font-semibold">Ouverture des plis :</span> {selectedTender.rawMetadata.lieuOuverturePlis}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* AUDIT DE COMPATIBILITÉ SOLUTIONS DPA (CPS / RC) */}
+            <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-950/70 border border-slate-200 dark:border-slate-800 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  {auditResult?.alerte_eliminatoire ? (
+                    <ShieldAlert className="w-4 h-4 text-rose-500" />
+                  ) : (
+                    <ShieldCheck className="w-4 h-4 text-emerald-500" />
+                  )}
+                  <span className="text-xs font-bold text-slate-900 dark:text-white">
+                    Audit Compatibilité Solutions DPA (Matrice Exclusion Métier)
+                  </span>
+                </div>
+                {auditResult && (
+                  <div className="flex items-center gap-2">
+                    <span className="font-mono text-xs font-extrabold text-slate-700 dark:text-slate-200">
+                      Score: {auditResult.score}%
+                    </span>
+                    <span
+                      className={`px-2 py-0.5 rounded-md text-[10px] font-bold ${
+                        auditResult.decision === 'NO_GO_BLOQUANT'
+                          ? 'bg-rose-100 text-rose-700 dark:bg-rose-950/70 dark:text-rose-300 border border-rose-300 dark:border-rose-800'
+                          : auditResult.decision === 'GO_PARTIEL_LOT_ELIGIBLE'
+                          ? 'bg-amber-100 text-amber-800 dark:bg-amber-950/70 dark:text-amber-300 border border-amber-300 dark:border-amber-800'
+                          : 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/70 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-800'
+                      }`}
+                    >
+                      {auditResult.decision}
+                    </span>
+                  </div>
+                )}
+              </div>
+
+              {auditResult?.alerte_eliminatoire && auditResult.motif && (
+                <div className="p-2.5 rounded-lg bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 text-[11px] font-semibold text-rose-700 dark:text-rose-300 flex items-start gap-2">
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span>ALERTE ÉLIMINATOIRE : {auditResult.motif}</span>
+                </div>
+              )}
+
+              {auditResult && auditResult.detectedSolutions.length > 0 && (
+                <div className="space-y-2">
+                  {auditResult.detectedSolutions.map((sol) => (
+                    <div
+                      key={sol.solution}
+                      className="p-2.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs space-y-1"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="font-bold text-slate-800 dark:text-slate-100">
+                          {sol.solution} ({sol.vendor})
+                        </span>
+                        <span
+                          className={`px-2 py-0.5 rounded text-[10px] font-bold ${
+                            sol.eliminated
+                              ? 'bg-rose-100 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300'
+                              : 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
+                          }`}
+                        >
+                          {sol.status}
+                        </span>
+                      </div>
+                      {sol.excerpt && (
+                        <p className="text-[11px] text-slate-600 dark:text-slate-400 italic border-l-2 border-rose-400 pl-2">
+                          {sol.articleRef ? `[${sol.articleRef}] ` : ''}&laquo; {sol.excerpt} &raquo;
+                        </p>
+                      )}
+                      {sol.advisoryNotes?.map((note, idx) => (
+                        <p key={idx} className="text-[11px] text-amber-600 dark:text-amber-400">
+                          • {note}
+                        </p>
+                      ))}
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {/* Paste CPS / RC Clause for Instant Kill-Switch Check */}
+              <div className="space-y-2 pt-1">
+                <textarea
+                  value={cpsText}
+                  onChange={(e) => setCpsText(e.target.value)}
+                  rows={2}
+                  placeholder="Coller un extrait ou article du CPS / RC (ex: Gartner, Forrester, Single Agent EDR+DLP, On-Premise...) pour vérifier les règles d'exclusion DPA..."
+                  className="w-full p-2.5 text-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-800 dark:text-slate-200 placeholder-slate-400 focus:outline-none focus:border-emerald-500"
+                />
+                <div className="flex justify-end">
+                  <button
+                    type="button"
+                    onClick={runCpsAudit}
+                    disabled={auditing}
+                    className="px-3 py-1.5 rounded-lg bg-slate-900 dark:bg-emerald-600 hover:bg-slate-800 dark:hover:bg-emerald-700 text-white text-[11px] font-bold transition disabled:opacity-50 cursor-pointer"
+                  >
+                    {auditing ? 'Analyse en cours...' : "Lancer l'Audit CPS / RC"}
+                  </button>
                 </div>
               </div>
             </div>

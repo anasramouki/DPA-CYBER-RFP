@@ -7,6 +7,7 @@ import os
 import json
 import re
 from typing import Dict, Any, Optional
+from src.classifier.compatibility_scorer import evaluate_tender_compatibility
 
 
 class GoogleStudioClassifier:
@@ -89,7 +90,11 @@ DIRECTIVES D'ANALYSE :
 3. Identifie les exigences de conformité réglementaire marocaine (DNSSI, Loi 05-20, hébergement souverain, homologation).
 4. Établis la liste des profils et certifications obligatoires ou recommandées pour gagner (ex: CISSP, CISA, CEH, ISO 27001 Lead Auditor, Fortinet NSE 7, Palo Alto PCNSE).
 5. Évalue les risques et pièges du marché (délais d'exécution, pénalités de retard, contraintes de support sur site).
-6. Fournis une stratégie de réponse gagnante (Win Strategy) et une recommandation GO / NO-GO argumentée.
+6. Vérifie impérativement la matrice de conformité DPA :
+   - NOC (N-able) & SOC (Defense.com) : ÉLIMINATOIRES si Gartner MQ / Forrester Wave exigé, ou si 100% On-Premise / Air-Gapped / hébergement exclusivement au Maroc imposé.
+   - EDR (SentinelOne) & DLP (Forcepoint) : Compatibles Gartner MQ/Forrester, mais ÉLIMINATOIRES si un agent unique natif fusionnant EDR + DLP chez le même éditeur est exigé.
+   - PAM (BeyondTrust) : Compatible Gartner MQ/Forrester ; vérifier licensing et architecture.
+7. Fournis une stratégie de réponse gagnante (Win Strategy) et une recommandation GO / NO-GO argumentée.
 
 RÉPONDS STRICTEMENT sous forme d'un objet JSON valide avec cette structure exacte :
 {{
@@ -123,8 +128,13 @@ RÉPONDS STRICTEMENT sous forme d'un objet JSON valide avec cette structure exac
             json_match = re.search(r"\{.*\}", raw_text, re.DOTALL)
             if json_match:
                 data = json.loads(json_match.group(0))
+                raw_score = int(data.get("relevance_score", 0))
+                compat = evaluate_tender_compatibility(title, text_excerpt, base_score=raw_score)
+                rec_action = str(data.get("recommended_bid_action", "GO"))
+                if compat["alerte_eliminatoire"]:
+                    rec_action = compat["decision"]
                 return {
-                    "relevance_score": int(data.get("relevance_score", 0)),
+                    "relevance_score": compat["score"],
                     "relevance_category": str(data.get("relevance_category", "NOT_RELEVANT")),
                     "sub_category": str(data.get("sub_category", "Sécurité des SI")),
                     "summary_fr": str(data.get("summary_fr", "")).strip(),
@@ -132,13 +142,14 @@ RÉPONDS STRICTEMENT sous forme d'un objet JSON valide avec cette structure exac
                     "required_certifications": data.get("required_certifications", []),
                     "risk_analysis": data.get("risk_analysis", []),
                     "win_strategy": str(data.get("win_strategy", "")).strip(),
-                    "recommended_bid_action": str(data.get("recommended_bid_action", "GO")),
-                    "powered_by": "Google AI Studio (Gemini 2.5)"
+                    "recommended_bid_action": rec_action,
+                    "compatibility_audit": compat,
+                    "powered_by": "Google AI Studio (Gemini 2.5) + Règles DPA"
                 }
         except Exception as e:
-            return self._fallback_rule_analysis(title, buyer_name, budget, caution, error_msg=str(e))
+            return self._fallback_rule_analysis(title, buyer_name, budget, caution, text_excerpt=text_excerpt, error_msg=str(e))
 
-        return self._fallback_rule_analysis(title, buyer_name, budget, caution)
+        return self._fallback_rule_analysis(title, buyer_name, budget, caution, text_excerpt=text_excerpt)
 
     def _fallback_rule_analysis(
         self,
@@ -146,13 +157,15 @@ RÉPONDS STRICTEMENT sous forme d'un objet JSON valide avec cette structure exac
         buyer_name: str,
         budget: float,
         caution: str,
+        text_excerpt: str = "",
         error_msg: Optional[str] = None
     ) -> Dict[str, Any]:
         """Provides heuristic fallback analysis when Gemini API is unavailable or unconfigured."""
         t_lower = title.lower()
         is_cyber = any(k in t_lower for k in [
             "sécurité", "cyber", "pare-feu", "firewall", "waf", "soc", "siem",
-            "audit", "pentest", "ndr", "paquet", "réseau", "iam", "pam", "chiffrement", "dnssi"
+            "audit", "pentest", "ndr", "paquet", "réseau", "iam", "pam", "chiffrement", "dnssi",
+            "edr", "dlp", "antivirus", "sauvegarde"
         ])
 
         subcat = "Sécurité Réseau & SI"
@@ -165,11 +178,13 @@ RÉPONDS STRICTEMENT sous forme d'un objet JSON valide avec cette structure exac
         elif "firewall" in t_lower or "pare-feu" in t_lower:
             subcat = "Pare-feu & Filtrage Réseau"
 
-        score = 90 if is_cyber else 15
+        base_score = 90 if is_cyber else 15
+        compat = evaluate_tender_compatibility(title, text_excerpt, base_score=base_score)
         cat = "CYBERSECURITY" if is_cyber else "NOT_RELEVANT"
+        rec_action = compat["decision"] if compat["alerte_eliminatoire"] else ("GO" if is_cyber else "À QUALIFIER")
 
         return {
-            "relevance_score": score,
+            "relevance_score": compat["score"],
             "relevance_category": cat,
             "sub_category": subcat,
             "summary_fr": f"Consultation publique de {buyer_name} pour des prestations/fournitures informatiques ({title[:90]}...).",
@@ -187,6 +202,7 @@ RÉPONDS STRICTEMENT sous forme d'un objet JSON valide avec cette structure exac
                 "Respecter le seuil technique éliminatoire de 70/100"
             ],
             "win_strategy": "Mettre en avant des références similaires récentes avec attestations de bonne exécution auprès d'organismes publics marocains et une équipe d'ingénieurs certifiés basés localement au Maroc.",
-            "recommended_bid_action": "GO" if is_cyber else "À QUALIFIER",
-            "powered_by": "Moteur Heuristique Intégré (Renseignez votre clé Google AI Studio pour l'analyse Gemini en direct)"
+            "recommended_bid_action": rec_action,
+            "compatibility_audit": compat,
+            "powered_by": "Moteur Heuristique + Matrice DPA Intégrée"
         }

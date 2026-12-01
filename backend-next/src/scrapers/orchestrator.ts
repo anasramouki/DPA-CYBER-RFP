@@ -95,7 +95,25 @@ export class ScrapingOrchestrator {
             relevanceScore,
             rawMetadata: item.rawMetadata || null,
           })
-          .onConflictDoNothing({ target: tendersTable.dedupHash })
+          .onConflictDoUpdate({
+            target: tendersTable.dedupHash,
+            set: {
+              externalRef: item.externalRef,
+              title: item.title,
+              clientName: item.clientName,
+              clientNormalized: item.clientNormalized || item.clientName.slice(0, 50),
+              category: item.category || 'Non spécifié',
+              publicationDate: item.publicationDate,
+              deadline: item.deadline,
+              directUrl: item.directUrl,
+              status: item.status || 'open',
+              isHighPriority,
+              matchedKeywords,
+              relevanceScore,
+              rawMetadata: item.rawMetadata || null,
+              updatedAt: sql`NOW()`,
+            },
+          })
           .returning();
 
         if (inserted.length > 0) {

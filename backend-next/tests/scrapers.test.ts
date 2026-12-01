@@ -48,18 +48,22 @@ describe('Milestone 2: Scraping Engine & Normalization Tests', () => {
     expect(res1.relevanceScore).toBeGreaterThanOrEqual(70);
 
     // 2. Generic IT without High Priority trigger
-    const itTitle = 'Travaux de câblage et réseau informatique local';
+    const itTitle = 'Maintenance du réseau informatique local et routeurs';
     const res2 = matchKeywords(itTitle);
     expect(res2.isHighPriority).toBe(false);
     expect(res2.matchedKeywords).toContain('informatique');
     expect(res2.matchedKeywords).toContain('réseau');
 
-    // 3. Non-IT RFP
+    // 3. Non-IT RFP & false positives (PAM plants, socio-cultural, civil works)
     const nonIt = 'Travaux d\'aménagement paysager et espaces verts';
     const res3 = matchKeywords(nonIt);
     expect(res3.matchedKeywords.length).toBe(0);
     expect(res3.relevanceScore).toBe(0);
     expect(res3.isHighPriority).toBe(false);
+
+    const falsePam = 'Etude des plans de restructuration des douars Douagher et PAM Lalla Yettou';
+    const res4 = matchKeywords(falsePam);
+    expect(res4.relevanceScore).toBe(0);
   });
 
   it('test_deduplication_hash_idempotency', () => {
@@ -74,8 +78,8 @@ describe('Milestone 2: Scraping Engine & Normalization Tests', () => {
     expect(hash1).not.toBe(hashOther);
   });
 
-  it('test_all_7_scrapers_registered_and_contract_valid', async () => {
-    // Mock global fetch to return quickly in unit test environment
+  it('test_pmmp_scraper_registered_and_resilient_when_offline', async () => {
+    // Mock global fetch to fail cleanly without returning synthetic/fake fallback data
     const originalFetch = globalThis.fetch;
     globalThis.fetch = async () => {
       throw new Error('Network disabled in unit test');
@@ -83,28 +87,13 @@ describe('Milestone 2: Scraping Engine & Normalization Tests', () => {
 
     try {
       const scrapers = orchestrator.listScrapers();
-      expect(scrapers.length).toBe(7);
+      expect(scrapers.length).toBe(1);
+      expect(scrapers[0].slug).toBe('pmmp');
 
-      const slugs = scrapers.map((s) => s.slug);
-      expect(slugs).toContain('pmmp');
-      expect(slugs).toContain('al-barid-bank');
-      expect(slugs).toContain('ofppt');
-      expect(slugs).toContain('sorec');
-      expect(slugs).toContain('atlantic-re');
-      expect(slugs).toContain('autoroutes-du-maroc');
-      expect(slugs).toContain('laprophan');
-
-      for (const scraper of scrapers) {
-        const res = await scraper.scrape();
-        expect(res.sourceSlug).toBe(scraper.slug);
-        expect(res.tenders.length).toBeGreaterThan(0);
-        for (const t of res.tenders) {
-          expect(t.title).toBeTruthy();
-          expect(t.clientName).toBeTruthy();
-          expect(t.directUrl).toMatch(/^https?:\/\//);
-          expect(t.status).toBe('open');
-        }
-      }
+      const res = await scrapers[0].scrape();
+      expect(res.sourceSlug).toBe('pmmp');
+      expect(Array.isArray(res.tenders)).toBe(true);
+      expect(res.tenders.length).toBe(0);
     } finally {
       globalThis.fetch = originalFetch;
     }
